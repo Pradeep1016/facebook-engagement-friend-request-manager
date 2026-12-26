@@ -179,7 +179,7 @@
       const els = document.querySelectorAll(sel);
       for (const el of els) {
         const href = el.getAttribute('href');
-        const c = UrlUtils.canonicalizeProfileUrl(href, location.origin);
+        const c = cachedCanonicalize(href);
         if (c.isValidUser) {
           ids.add(c.canonicalId);
         }
@@ -454,6 +454,12 @@
         scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: 900, bubbles: true, cancelable: true }));
       } catch (_) {
         // ignore
+      }
+      // Also scroll a nested/parent scrollable wrapper if Facebook doubled them up
+      const p = scroller.parentElement;
+      if (p && dialog && dialog.contains(p) && p.scrollHeight > p.clientHeight + 12) {
+        p.scrollTop = p.scrollHeight;
+        p.dispatchEvent(new Event('scroll', { bubbles: false }));
       }
     }
     // 2. Also scroll sentinel / progressbar / last user row into view to fire IntersectionObserver!
@@ -1039,10 +1045,12 @@
     }
 
     let idleRounds = 0;
+    let spinnerStuck = 0;
+    let lastProgressTs = Date.now();
     let lastEmitTs = 0;
     let roundsRun = 0;
     const effectiveMaxRounds = Math.max(10, Number(maxRounds) || 250);
-    const maxIdleAllowed = targetCount && validCount < targetCount * 0.85 ? 7 : 5;
+    const maxIdleAllowed = targetCount && validCount < targetCount * 0.85 ? 5 : 4;
 
     const emitNow = (force) => {
       const now = Date.now();
@@ -1112,6 +1120,8 @@
         }
         if (counts) counts[category] = validCount;
         idleRounds = 0;
+        spinnerStuck = 0;
+        lastProgressTs = Date.now();
         emitNow(false);
       } else {
         const curH = scroller ? scroller.scrollHeight : 0;
@@ -1119,9 +1129,18 @@
         const grew = curH > prevScrollHeight + 20 || curLinks > prevLinkCount;
         if (grew) {
           idleRounds = 0;
+          spinnerStuck = 0;
+          lastProgressTs = Date.now();
+        } else if (Date.now() - lastProgressTs > 12000) {
+          stopReason = 'idle_timeout';
+          break;
         } else if (hasLoadingIndicator(dialog)) {
-          await sleep(1000);
-          idleRounds += 0.5;
+          spinnerStuck++;
+          if (spinnerStuck >= 3) {
+            stopReason = 'spinner_stuck';
+            break;
+          }
+          await sleep(750);
         } else {
           idleRounds++;
         }
@@ -1369,25 +1388,67 @@
     return false;
   }
 
+  function findCommentArticles(rootEl) {
+    const scope = rootEl || document;
+    let nodes = Array.from(scope.querySelectorAll('div[role="article"][aria-label*="comment" i], div[role="article"][aria-label*="reply" i]')).filter(isVisible);
+    // On Reels/modals, comments can render in a side panel outside postEl
+    if (!nodes.length && scope !== document) {
+      nodes = Array.from(document.querySelectorAll('div[role="article"][aria-label*="comment" i], div[role="article"][aria-label*="reply" i]')).filter(isVisible);
+    }
+    if (!nodes.length) {
+      nodes = Array.from(scope.querySelectorAll('div[role="article"]')).filter((a) => {
+        if (!isVisible(a)) return false;
+        // Never treat the main post article itself as a comment!
+        if (a.querySelector('[aria-label*="See who reacted" i], [aria-label*="Write a comment" i]')) return false;
+        return true;
+      });
+    }
+    return nodes;
+  }
+
+  async function tryOpenCommentsDrawer(postEl) {
+    // Already have comments visible? Don't click anything.
+    if (findCommentArticles(postEl).length > 0) return false;
+    const scope = postEl || document;
+    const btns = Array.from(scope.querySelectorAll('[role="button"], button')).filter(isVisible);
+    const commentBtn = btns.find((b) => {
+      const aria = normalizeText(b.getAttribute('aria-label') || '');
+      const txt = normalizeText(b.textContent || '');
+      if (/^(?:comment|comments)$/i.test(aria) || /\b\d[\d.,kmb]*\s+comments?\b/i.test(aria) || /^\d[\d.,kmb]*\s+comments?$/i.test(txt)) {
+        return !b.closest('[aria-label*="comment" i]');
+      }
+      return false;
+    });
+    if (!commentBtn) return false;
+    safeClick(commentBtn);
+    for (let i = 0; i < 12; i++) {
+      await sleep(180);
+      if (findCommentArticles(document).length > 0) return true;
+    }
+    return false;
+  }
+
   async function expandComments(postEl, maxExpands, scanId, counts) {
     const expandRegex = /^(?:view|see)\s+(?:more|previous|\d[\d.,]*\s+more)\s+comments?$|^\d[\d.,]*\s+repl(?:y|ies)$|^view\s+(?:all\s+)?\d[\d.,]*\s+repl(?:y|ies)$/i;
+    const clickedExpanders = new WeakSet();
     for (let i = 0; i < maxExpands; i++) {
-      if (cancelScanFlag || finishPartialFlag) break;
+      if (cancelScanFlag || finishPartialFlag || scanSendControl) break;
       const restriction = checkRestrictionSignals(null);
       if (restriction.restricted) throw Object.assign(new Error(restriction.label), { restriction });
 
-      const btns = Array.from(postEl.querySelectorAll('div[role="button"], span[role="button"]')).filter((el) => {
-        if (!isVisible(el)) return false;
+      const scope = document.querySelector('[role="complementary"]') || postEl || document;
+      const btns = Array.from(scope.querySelectorAll('div[role="button"], span[role="button"]')).filter((el) => {
+        if (clickedExpanders.has(el) || !isVisible(el)) return false;
         const txt = normalizeText(el.textContent || '');
         return expandRegex.test(txt);
       });
 
       if (!btns.length) break;
-      // Click up to 3 expanders per pass to stay gentle
       for (const b of btns.slice(0, 3)) {
-        if (cancelScanFlag || finishPartialFlag) break;
+        if (cancelScanFlag || finishPartialFlag || scanSendControl) break;
+        clickedExpanders.add(b);
         safeClick(b);
-        await sleep(380);
+        await sleep(320);
       }
       emitScanProgress(scanId, 'expand_comments', `Expanding comments (${i + 1}/${maxExpands})...`, counts);
     }
@@ -1397,12 +1458,7 @@
     const results = [];
     const seenKeys = new Set();
 
-    let commentNodes = Array.from(postEl.querySelectorAll('div[role="article"][aria-label*="comment" i], div[role="article"][aria-label*="reply" i]')).filter(isVisible);
-    if (!commentNodes.length) {
-      // Fallback: nested articles inside post container
-      const articles = Array.from(postEl.querySelectorAll('div[role="article"]')).filter(isVisible);
-      commentNodes = articles.filter((a) => !a.querySelector('div[role="article"]') || /comment|reply/i.test(a.getAttribute('aria-label') || ''));
-    }
+    const commentNodes = findCommentArticles(postEl);
 
     for (const node of commentNodes) {
       const links = Array.from(node.querySelectorAll('a[href]')).filter(isVisible);
@@ -1417,7 +1473,7 @@
         // Skip timestamps ("2h", "3d", "Yesterday")
         if (/^\d+\s*[smhdwy]$|^just now$|^yesterday$/i.test(text)) continue;
 
-        const c = UrlUtils.canonicalizeProfileUrl(href, location.origin);
+        const c = cachedCanonicalize(href);
         if (c.isValidUser) {
           authorLink = a;
           authorCanon = c;
@@ -1490,9 +1546,10 @@
   }
 
   async function scanComments(postEl, selfIds, settings, scanId, counts, warnings) {
-    emitScanProgress(scanId, 'scan_comment', 'Switching to All comments & expanding threads...', counts);
+    emitScanProgress(scanId, 'scan_comment', 'Opening comments & expanding threads...', counts);
+    await tryOpenCommentsDrawer(postEl);
     await trySwitchToAllComments(postEl);
-    await expandComments(postEl, settings.maxCommentExpands || 20, scanId, counts);
+    await expandComments(postEl, settings.maxCommentExpands || 40, scanId, counts);
     const items = extractComments(postEl, selfIds);
     counts.comment = items.filter((x) => x.validUser && !x.isDuplicateInCategory).length;
     if (counts.comment === 0) {
@@ -1834,12 +1891,14 @@
     };
   }
 
-  function findHovercardPopover(beforePopovers, activeListDialog, canonicalId) {
+  function findHovercardPopover(beforePopovers, excludeDialog, canonicalId) {
     const candidates = document.querySelectorAll('[role="dialog"], [role="tooltip"], [data-pagelet*="Hovercard" i], [data-pagelet*="ContextualDialog" i]');
-    // 1. Prefer newly mounted popovers that are NOT the main reaction/share dialog
+    // 1. Prefer newly mounted popovers that are NOT the main list/post dialog
     for (let i = candidates.length - 1; i >= 0; i--) {
       const d = candidates[i];
-      if (d === activeListDialog || (activeListDialog && d.contains(activeListDialog))) continue;
+      if (d === excludeDialog || (excludeDialog && d.contains(excludeDialog))) continue;
+      // Never mistake a post viewer modal (with comment box) for a hovercard
+      if (d.querySelector('[contenteditable="true"][role="textbox"], [aria-label*="See who reacted" i]')) continue;
       if (!isRenderedBox(d, true)) continue;
       const isNew = !beforePopovers.has(d);
       const matchesUser = canonicalId ? Boolean(findProfileLinkInContainer(d, canonicalId)) : false;
@@ -1850,19 +1909,17 @@
       if (matchesUser && rect.width > 120 && rect.width < 600 && rect.height < 520) return d;
     }
 
-    // 2. Fallback: find any newly visible "Add friend" button outside the main list dialog
-    if (activeListDialog) {
-      const globalBtns = document.querySelectorAll('[role="button"], button');
-      for (let i = globalBtns.length - 1; i >= 0; i--) {
-        const b = globalBtns[i];
-        if (activeListDialog.contains(b)) continue;
-        if (!isRenderedBox(b, true)) continue;
-        const cls = classifyButtonText(b.getAttribute('aria-label') || b.textContent || '');
-        if (cls === 'add_friend') {
-          const host = b.closest('[role="dialog"], [role="tooltip"]') || b.parentElement.parentElement || b.parentElement;
-          if (host && host !== activeListDialog && !host.contains(activeListDialog)) {
-            return host;
-          }
+    // 2. Fallback: find any newly visible "Add friend" button outside the main list/post dialog
+    const globalBtns = document.querySelectorAll('[role="button"], button');
+    for (let i = globalBtns.length - 1; i >= 0; i--) {
+      const b = globalBtns[i];
+      if (excludeDialog && excludeDialog.contains(b)) continue;
+      if (!isRenderedBox(b, true)) continue;
+      const cls = classifyButtonText(b.getAttribute('aria-label') || b.textContent || '');
+      if (cls === 'add_friend') {
+        const host = b.closest('[role="dialog"], [role="tooltip"]') || (b.parentElement && b.parentElement.parentElement) || b.parentElement;
+        if (host && host !== excludeDialog && !(excludeDialog && host.contains(excludeDialog))) {
+          return host;
         }
       }
     }
@@ -2090,6 +2147,8 @@
 
     let scroller = getScrollableContainer(dialog);
     let idleRounds = 0;
+    let spinnerStuck = 0;
+    let lastProgressTs = Date.now();
     const maxRounds = Math.max(10, Number(maxScrollRounds) || 250);
 
     const processVisibleBatch = async () => {
@@ -2345,12 +2404,18 @@
       const curLinks = dialog.getElementsByTagName('a').length;
       if (step.foundNew > 0 || curH > prevH + 20 || curLinks > prevLinks) {
         idleRounds = 0;
+        spinnerStuck = 0;
+        lastProgressTs = Date.now();
+      } else if (Date.now() - lastProgressTs > 12000) {
+        // Hard anti-hang guard: break cleanly if Facebook stopped returning rows for 12s
+        break;
       } else if (hasLoadingIndicator(dialog)) {
-        await sleep(900);
-        idleRounds += 0.5;
+        spinnerStuck++;
+        if (spinnerStuck >= 3) break;
+        await sleep(750);
       } else {
         idleRounds++;
-        if (idleRounds >= 5) break;
+        if (idleRounds >= 4) break;
       }
     }
   }
@@ -2361,12 +2426,14 @@
       delayMs, maxPerSession, maxCommentExpands, maxConsecFail, checkHovercard
     } = ctx;
 
+    // On Reels / some posts, comments panel may need to be opened first
+    await tryOpenCommentsDrawer(postEl);
     await trySwitchToAllComments(postEl);
     await expandComments(postEl, Math.min(25, Number(maxCommentExpands) || 20), scanId, counts);
 
-    let nodes = Array.from(postEl.querySelectorAll('div[role="article"][aria-label*="comment" i], div[role="article"][aria-label*="reply" i]')).filter(isVisible);
+    const nodes = findCommentArticles(postEl);
     if (!nodes.length) {
-      nodes = Array.from(postEl.querySelectorAll('div[role="article"]')).filter(isVisible);
+      return;
     }
 
     for (const node of nodes) {
@@ -2433,7 +2500,7 @@
       }
 
       const baseline = snapshotAlertTexts();
-      let action = findRowActionInfo(node, false, false);
+      let action = findRowActionInfo(node, true, false);
       let res;
       if (action.state === 'add_friend' && action.button) {
         res = await clickAndVerifyAddFriend(action.button, node, baseline, authorName, postEl);
@@ -2441,8 +2508,14 @@
         res = { outcome: 'skipped', reason: action.state, message: '' };
       } else if (checkHovercard) {
         try { authorLink.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (_) { /* ignore */ }
-        await sleep(140);
-        res = await tryHovercardAddFriend(authorLink, authorCanon.canonicalId, baseline, authorName, null);
+        await sleep(80);
+        // Trigger hover on both the anchor and inner span (Facebook React attaches listeners to inner text nodes!)
+        const innerSpan = authorLink.querySelector('span, strong');
+        if (innerSpan) triggerHover(innerSpan);
+        // Pass postEl (if modal dialog) as excludeDialog so we NEVER confuse the post modal for a hovercard
+        const excludeEl = postEl && postEl.getAttribute && postEl.getAttribute('role') === 'dialog' ? postEl : null;
+        res = await tryHovercardAddFriend(authorLink, authorCanon.canonicalId, baseline, authorName, excludeEl);
+        if (innerSpan) clearHover(innerSpan);
       } else {
         res = { outcome: 'no_button', reason: 'no_add_button', message: 'No inline Add Friend button' };
       }
