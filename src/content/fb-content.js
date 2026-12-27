@@ -329,12 +329,15 @@
 
   function isShareListDialog(d) {
     if (!d || !isVisible(d)) return false;
-    // Never match a post viewer modal!
-    if (d.querySelector('[aria-label*="See who reacted" i]')) return false;
+    // Check the dialog's own aria-label and heading FIRST — Facebook's "People who shared this"
+    // dialog embeds shared post previews that contain their OWN "See who reacted to this" buttons!
     const label = (d.getAttribute('aria-label') || '').toLowerCase();
     if (/people who shared|shared this|who shared/i.test(label)) return true;
-    const heading = normalizeText((d.querySelector('h1, h2, h3, [role="heading"]') || {}).textContent || '');
-    if (/^people who shared|^shared this/i.test(heading)) return true;
+    const headings = d.querySelectorAll('h1, h2, h3, [role="heading"]');
+    for (let i = 0; i < headings.length; i++) {
+      const hTxt = normalizeText(headings[i].textContent || '');
+      if (/^(?:people who shared|shared this|who shared|\d[\d.,kmb]*\s+shares?)/i.test(hTxt)) return true;
+    }
     return false;
   }
 
@@ -407,7 +410,7 @@
     activeSurface = null;
   }
 
-  function getScrollableContainer(dialog) {
+  function getScrollableContainer(dialog, excludeSet) {
     if (!dialog) return null;
     const allEls = dialog.querySelectorAll('div, ul, section');
     let bestOverflow = null;
@@ -417,7 +420,7 @@
 
     for (let i = 0; i < allEls.length; i++) {
       const el = allEls[i];
-      // Fast check: skip tiny/collapsed elements before calling getComputedStyle
+      if (excludeSet && excludeSet.has(el)) continue;
       if (el.clientHeight < 60 && el.scrollHeight < 80) continue;
       const canScrollNow = el.scrollHeight > el.clientHeight + 8;
       if (!canScrollNow && el.getElementsByTagName('a').length < 2) continue;
@@ -441,7 +444,7 @@
 
     if (bestOverflow) return bestOverflow;
     if (fallbackOverflow) return fallbackOverflow;
-    if (dialog.scrollHeight > dialog.clientHeight + 12) return dialog;
+    if ((!excludeSet || !excludeSet.has(dialog)) && dialog.scrollHeight > dialog.clientHeight + 12) return dialog;
     return null;
   }
 
@@ -591,7 +594,8 @@
       const parentTxt = normalizeText((target.parentElement && target.parentElement.textContent) || '').slice(0, 120);
       const count = Math.max(parseCompactCount(aria), parseCompactCount(txt), parseCompactCount(parentTxt));
       const articleDepth = getNestingDepth(target, 'div[role="article"]');
-      const depthPenalty = Math.max(0, articleDepth - 1) * 500;
+      // Light penalty for nested articles so a 10K+ quoted/shared post still beats a tiny outer wrapper!
+      const depthPenalty = Math.max(0, articleDepth - 1) * 100;
       const score = count + baseBonus - depthPenalty;
       const prev = candidates.get(target);
       if (!prev || score > prev.score) {
@@ -647,26 +651,32 @@
   }
 
   function findSharesTrigger(postEl) {
-    if (!postEl) return null;
+    const scope = postEl || document;
+    const searchRoots = scope !== document ? [scope, document] : [document];
 
-    let best = null;
-    let bestCount = -1;
-    const els = postEl.querySelectorAll('div[role="button"], span[role="button"], a[role="button"], a[href*="/shares/"]');
-    for (const el of els) {
-      if (!isVisible(el) || isInsideCommentArticle(el)) continue;
-      const txt = normalizeText(el.textContent || '');
-      const aria = normalizeText(el.getAttribute('aria-label') || '');
-      const matches = /^\d[\d.,]*\s*[kmb]?\s+shares?$/i.test(txt) ||
-        /\b\d[\d.,]*\s*[kmb]?\s+shares?\b/i.test(aria) ||
-        /see who shared|people who shared/i.test(aria);
-      if (!matches) continue;
-      const c = Math.max(parseCompactCount(txt), parseCompactCount(aria));
-      if (c > bestCount) {
-        bestCount = c;
-        best = el;
+    for (const root of searchRoots) {
+      let best = null;
+      let bestCount = -1;
+      const els = root.querySelectorAll('[role="button"], a[role="button"], a[href*="/shares/"]');
+      for (const el of els) {
+        if (!isVisible(el) || isInsideCommentArticle(el)) continue;
+        const txt = normalizeText(el.textContent || '');
+        const aria = normalizeText(el.getAttribute('aria-label') || '');
+        // Never click the bare "Share" action button itself
+        if (/^share$/i.test(txt) && (!aria || /^share$/i.test(aria) || /send this to friends/i.test(aria))) continue;
+        const matches = /^\d[\d.,]*\s*[kmb]?\s+shares?$/i.test(txt) ||
+          /\b\d[\d.,]*\s*[kmb]?\s+shares?\b/i.test(aria) ||
+          /see who shared|people who shared/i.test(aria);
+        if (!matches) continue;
+        const c = Math.max(parseCompactCount(txt), parseCompactCount(aria));
+        if (c > bestCount) {
+          bestCount = c;
+          best = el;
+        }
       }
+      if (best) return best;
     }
-    return best;
+    return null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1131,19 +1141,19 @@
           idleRounds = 0;
           spinnerStuck = 0;
           lastProgressTs = Date.now();
-        } else if (Date.now() - lastProgressTs > 12000) {
-          stopReason = 'idle_timeout';
+      } else if (Date.now() - lastProgressTs > 25000) {
+        stopReason = 'idle_timeout';
+        break;
+      } else if (hasLoadingIndicator(dialog)) {
+        spinnerStuck++;
+        if (spinnerStuck >= 6) {
+          stopReason = 'spinner_stuck';
           break;
-        } else if (hasLoadingIndicator(dialog)) {
-          spinnerStuck++;
-          if (spinnerStuck >= 3) {
-            stopReason = 'spinner_stuck';
-            break;
-          }
-          await sleep(750);
-        } else {
-          idleRounds++;
         }
+        await sleep(900);
+      } else {
+        idleRounds++;
+      }
 
         if (idleRounds >= maxIdleAllowed) {
           stopReason = scroller ? 'end_of_list' : 'no_scroller';
@@ -2146,6 +2156,7 @@
     }
 
     let scroller = getScrollableContainer(dialog);
+    const badScrollers = new Set();
     let idleRounds = 0;
     let spinnerStuck = 0;
     let lastProgressTs = Date.now();
@@ -2389,16 +2400,30 @@
       if (!scroller || !scroller.isConnected) {
         scroller = getScrollableContainer(dialog);
       }
+      let prevTop = scroller ? scroller.scrollTop : 0;
       const prevH = scroller ? scroller.scrollHeight : 0;
       const prevLinks = dialog.getElementsByTagName('a').length;
 
-      if (scroller && idleRounds >= 2) {
-        scroller.scrollTop = Math.max(0, scroller.scrollHeight - Math.max(300, scroller.clientHeight));
+      if (scroller && idleRounds >= 1) {
+        // Gentle up-then-down nudge to re-trigger Facebook's IntersectionObserver on 10K+ lists
+        scroller.scrollTop = Math.max(0, scroller.scrollHeight - Math.max(320, scroller.clientHeight));
         scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
-        await sleep(140);
+        await sleep(160);
       }
       triggerScrollBottom(dialog, scroller);
-      await waitForDialogUpdate(dialog, scroller, prevH, prevLinks, idleRounds === 0 ? 380 : 850);
+
+      // If scrollTop refused to move AND no new rows yet, try an alternate scrollable container!
+      if (scroller && scroller.scrollTop === prevTop && idleRounds >= 1) {
+        badScrollers.add(scroller);
+        const alt = getScrollableContainer(dialog, badScrollers);
+        if (alt) {
+          scroller = alt;
+          triggerScrollBottom(dialog, scroller);
+        }
+      }
+
+      // Patient wait on large 10K+ reaction lists so Facebook's paginated API has time to return
+      await waitForDialogUpdate(dialog, scroller, prevH, prevLinks, idleRounds === 0 ? 900 : 1500);
 
       const curH = scroller ? scroller.scrollHeight : 0;
       const curLinks = dialog.getElementsByTagName('a').length;
@@ -2406,16 +2431,16 @@
         idleRounds = 0;
         spinnerStuck = 0;
         lastProgressTs = Date.now();
-      } else if (Date.now() - lastProgressTs > 12000) {
-        // Hard anti-hang guard: break cleanly if Facebook stopped returning rows for 12s
+      } else if (Date.now() - lastProgressTs > 25000) {
+        // Hard anti-hang guard after 25s with zero new rows
         break;
       } else if (hasLoadingIndicator(dialog)) {
         spinnerStuck++;
-        if (spinnerStuck >= 3) break;
-        await sleep(750);
+        if (spinnerStuck >= 6) break;
+        await sleep(900);
       } else {
         idleRounds++;
-        if (idleRounds >= 4) break;
+        if (idleRounds >= 8) break;
       }
     }
   }

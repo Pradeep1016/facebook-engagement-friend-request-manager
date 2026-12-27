@@ -366,6 +366,10 @@
     if (!parsed.valid) return false;
     if (targetPostKey && parsed.postKey === targetPostKey) return true;
     if (targetNormalizedUrl && parsed.normalizedUrl.toLowerCase() === targetNormalizedUrl.toLowerCase()) return true;
+    // Never fuzzy-match share links to unrelated tabs — always open the exact shared link!
+    if ((targetPostKey || '').startsWith('share:') || parsed.postKey.startsWith('share:')) {
+      return false;
+    }
     // Also match numeric post IDs across permalink / posts forms
     const targetIds = (targetPostKey || '').match(/\d{8,}/g) || [];
     const tabIds = (parsed.postKey || '').match(/\d{8,}/g) || [];
