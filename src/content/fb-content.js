@@ -2323,6 +2323,7 @@
         }
 
         const baseline = snapshotAlertTexts();
+        const cycleStart = Date.now();
         let res;
 
         // Strictly send ONLY to users who have an "Add friend" option (inline button OR on-page hovercard)!
@@ -2363,8 +2364,12 @@
             ctx.stopStatus = 'completed';
             return { foundNew, stopped: true };
           }
-          const ok = await waitDelayWithControl(delayMs);
-          if (!ok) return { foundNew, stopped: true };
+          // True pacing interval: subtract confirmation time already elapsed so we don't double-wait
+          const remainingDelay = Math.max(0, delayMs - (Date.now() - cycleStart));
+          if (remainingDelay > 0) {
+            const ok = await waitDelayWithControl(remainingDelay);
+            if (!ok) return { foundNew, stopped: true };
+          }
         } else if (res.outcome === 'skipped') {
           stats.skipped++;
           emitScanSendItem(scanId, jobId, Object.assign(baseItem, {
@@ -2429,8 +2434,8 @@
         }
       }
 
-      // Patient wait on large 10K+ reaction lists so Facebook's paginated API has time to return
-      await waitForDialogUpdate(dialog, scroller, prevH, prevLinks, idleRounds === 0 ? 900 : 1500);
+      // MutationObserver resolves immediately when rows arrive; spinner auto-extends wait
+      await waitForDialogUpdate(dialog, scroller, prevH, prevLinks, idleRounds === 0 ? 550 : 1200);
 
       const curH = scroller ? scroller.scrollHeight : 0;
       const curLinks = dialog.getElementsByTagName('a').length;
@@ -2541,6 +2546,7 @@
       }
 
       const baseline = snapshotAlertTexts();
+      const cycleStart = Date.now();
       let action = findRowActionInfo(node, true, false);
       let res;
       if (action.state === 'add_friend' && action.button) {
@@ -2578,7 +2584,8 @@
           ctx.stopStatus = 'completed';
           break;
         }
-        if (!(await waitDelayWithControl(delayMs))) break;
+        const remainingDelay = Math.max(0, delayMs - (Date.now() - cycleStart));
+        if (remainingDelay > 0 && !(await waitDelayWithControl(remainingDelay))) break;
       } else if (res.outcome === 'skipped' || res.outcome === 'no_button') {
         stats.skipped++;
         emitScanSendItem(scanId, jobId, Object.assign(baseItem, { outcome: 'skipped', reasonCode: res.reason || 'no_add_button', statusMessage: '' }), counts, stats);
