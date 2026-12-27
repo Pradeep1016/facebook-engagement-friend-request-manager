@@ -343,7 +343,7 @@
   }
 
   function getPostContainer() {
-    // If post is open in a modal/photo/post viewer dialog (NOT a reactions/shares list dialog!)
+    // 1. If a post modal / photo / reel viewer dialog is open (NOT a reactions/shares list dialog)
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(isVisible);
     for (let i = dialogs.length - 1; i >= 0; i--) {
       const d = dialogs[i];
@@ -353,7 +353,36 @@
       }
     }
 
-    const main = document.querySelector('[role="main"]');
+    // 2. If on a feed/timeline/group page with multiple top-level posts, pick the post MOST visible in the viewport!
+    const main = document.querySelector('[role="main"]') || document.body;
+    const articles = Array.from(main.querySelectorAll('div[role="article"]')).filter((a) => {
+      if (!isVisible(a)) return false;
+      const aria = (a.getAttribute('aria-label') || '').toLowerCase();
+      if (/\b(comment|reply)\b/.test(aria)) return false;
+      // Ignore nested articles inside another post article
+      if (a.parentElement && a.parentElement.closest('div[role="article"]')) return false;
+      return true;
+    });
+
+    if (articles.length > 1) {
+      let best = null;
+      let bestVisibleHeight = 0;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      for (const art of articles) {
+        const r = art.getBoundingClientRect();
+        const visibleTop = Math.max(0, r.top);
+        const visibleBottom = Math.min(vh, r.bottom);
+        const overlap = Math.max(0, visibleBottom - visibleTop);
+        if (overlap > bestVisibleHeight) {
+          bestVisibleHeight = overlap;
+          best = art;
+        }
+      }
+      if (best && bestVisibleHeight > 80) {
+        return best;
+      }
+    }
+
     if (main) return main;
     return document.body;
   }

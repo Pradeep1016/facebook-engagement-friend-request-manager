@@ -497,8 +497,10 @@
 
   async function startScanAndSend() {
     const rawUrl = el.postUrlInput.value.trim();
-    const check = UrlUtils.parseFacebookPostUrl(rawUrl);
-    if (!check.valid) { showAlert(check.error, 'warn'); el.postUrlInput.focus(); return; }
+    if (rawUrl) {
+      const check = UrlUtils.parseFacebookPostUrl(rawUrl);
+      if (!check.valid) { showAlert(check.error, 'warn'); el.postUrlInput.focus(); return; }
+    }
     const scanCats = Array.from(state.selectedCategories);
     if (!scanCats.length) { showAlert('Select at least one reaction.', 'warn'); return; }
 
@@ -516,8 +518,10 @@
 
   async function startScanOnly() {
     const rawUrl = el.postUrlInput.value.trim();
-    const check = UrlUtils.parseFacebookPostUrl(rawUrl);
-    if (!check.valid) { showAlert(check.error, 'warn'); el.postUrlInput.focus(); return; }
+    if (rawUrl) {
+      const check = UrlUtils.parseFacebookPostUrl(rawUrl);
+      if (!check.valid) { showAlert(check.error, 'warn'); el.postUrlInput.focus(); return; }
+    }
     const scanCats = Array.from(state.selectedCategories);
     if (!scanCats.length) { showAlert('Select at least one reaction.', 'warn'); return; }
 

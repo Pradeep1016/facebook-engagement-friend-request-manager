@@ -413,14 +413,48 @@ importScripts(
     };
   }
 
+  async function findOpenFacebookTab() {
+    const fbTabs = await chrome.tabs.query({
+      url: ['https://www.facebook.com/*', 'https://facebook.com/*', 'https://web.facebook.com/*', 'https://m.facebook.com/*']
+    });
+    const valid = fbTabs.filter((t) => isInjectableFacebookUrl(t.url) && !UrlUtils.isRestrictedUrl(t.url));
+    if (!valid.length) return null;
+    // Prefer active tab, otherwise most recently accessed Facebook tab
+    valid.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+    });
+    return valid[0];
+  }
+
   async function handleStartScanAndSend(rawUrl, requestedCategories) {
     clearIfStaleScan();
     if (runtime.isScanning || jobLoopRunning) {
       return { ok: false, error: 'A scan or send job is already running.' };
     }
 
-    const parsed = UrlUtils.parseFacebookPostUrl(rawUrl);
-    if (!parsed.valid) return { ok: false, error: parsed.error };
+    const trimmedUrl = (rawUrl || '').trim();
+    let parsed = null;
+    let preselectedTab = null;
+
+    if (!trimmedUrl) {
+      // No link pasted: operate directly on the currently open Facebook tab!
+      preselectedTab = await findOpenFacebookTab();
+      if (!preselectedTab) {
+        return { ok: false, error: 'No open Facebook tab found. Open Facebook on the post you want, or paste a post link.' };
+      }
+      parsed = {
+        valid: true,
+        originalUrl: preselectedTab.url,
+        normalizedUrl: preselectedTab.url,
+        desktopUrl: preselectedTab.url,
+        postKey: preselectedTab.url,
+        postType: 'open_tab'
+      };
+    } else {
+      parsed = UrlUtils.parseFacebookPostUrl(trimmedUrl);
+      if (!parsed.valid) return { ok: false, error: parsed.error };
+    }
 
     const settings = await DB.getSettings();
     const validCatIds = new Set(CATEGORIES.map((c) => c.id));
@@ -505,7 +539,22 @@ importScripts(
             if (cur) previousActiveTabId = cur.id;
           } catch (_) { /* ignore */ }
         }
-        const { tab, restricted } = await getOrOpenPostTab(parsed, wantActive);
+        let tab;
+        let restricted = false;
+        if (preselectedTab) {
+          tab = await chrome.tabs.get(preselectedTab.id);
+          runtime.managedTabId = tab.id;
+          if (UrlUtils.isRestrictedUrl(tab.url)) {
+            restricted = true;
+          } else {
+            if (wantActive) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+            await ensureContentScript(tab.id);
+          }
+        } else {
+          const opened = await getOrOpenPostTab(parsed, wantActive);
+          tab = opened.tab;
+          restricted = opened.restricted;
+        }
         if (tab && previousActiveTabId === tab.id) previousActiveTabId = null;
         if (restricted) {
           jobDoc.status = JOB_STATUS.STOPPED_RESTRICTION;
@@ -702,9 +751,28 @@ importScripts(
       return { ok: false, error: 'Please pause or stop friend request processing before starting a new scan.' };
     }
 
-    const parsed = UrlUtils.parseFacebookPostUrl(rawUrl);
-    if (!parsed.valid) {
-      return { ok: false, error: parsed.error };
+    const trimmedUrl = (rawUrl || '').trim();
+    let parsed = null;
+    let preselectedTab = null;
+
+    if (!trimmedUrl) {
+      preselectedTab = await findOpenFacebookTab();
+      if (!preselectedTab) {
+        return { ok: false, error: 'No open Facebook tab found. Open Facebook on the post you want, or paste a post link.' };
+      }
+      parsed = {
+        valid: true,
+        originalUrl: preselectedTab.url,
+        normalizedUrl: preselectedTab.url,
+        desktopUrl: preselectedTab.url,
+        postKey: preselectedTab.url,
+        postType: 'open_tab'
+      };
+    } else {
+      parsed = UrlUtils.parseFacebookPostUrl(trimmedUrl);
+      if (!parsed.valid) {
+        return { ok: false, error: parsed.error };
+      }
     }
 
     const settings = await DB.getSettings();
@@ -740,7 +808,21 @@ importScripts(
     });
 
     try {
-      const { tab, restricted } = await getOrOpenPostTab(parsed);
+      let tab;
+      let restricted = false;
+      if (preselectedTab) {
+        tab = await chrome.tabs.get(preselectedTab.id);
+        runtime.managedTabId = tab.id;
+        if (UrlUtils.isRestrictedUrl(tab.url)) {
+          restricted = true;
+        } else {
+          await ensureContentScript(tab.id);
+        }
+      } else {
+        const opened = await getOrOpenPostTab(parsed, settings.focusTabDuringScan !== false);
+        tab = opened.tab;
+        restricted = opened.restricted;
+      }
       if (restricted) {
         resetScanRuntime();
         setBadge('!', '#DC2626');
