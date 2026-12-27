@@ -572,6 +572,7 @@ importScripts(
             jobDoc.status = JOB_STATUS.COMPLETED;
             jobDoc.remainingCount = 0;
             jobDoc.stopReason = res.stopReason || `Finished (${jobDoc.sentCount} sent, ${jobDoc.failedCount} failed).`;
+            appendJobLog(jobDoc, 'info', jobDoc.stopReason);
           }
           jobDoc.finishedAt = finishTs;
         }

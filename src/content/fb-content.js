@@ -270,7 +270,8 @@
         const label = (n.getAttribute('aria-label') || '').toLowerCase();
         const hasTablist = Boolean(n.querySelector('[role="tablist"]'));
         const userLinks = n.querySelectorAll('a[href*="/profile.php"], a[href*="/user/"]').length;
-        // Skip normal reaction/shares list dialogs when they contain user list content
+        // Skip normal reaction/shares list dialogs AND post viewer modals (with comment textbox)
+        if (n.querySelector('[contenteditable="true"][role="textbox"], [aria-label*="Write a comment" i]')) continue;
         if ((hasTablist || /reaction|people who shared|who reacted/i.test(label)) && userLinks >= 1) continue;
         if (userLinks >= 3 && rawText.length > 400) continue;
       }
@@ -1827,11 +1828,13 @@
     safeClick(buttonEl, clickOpts);
 
     const start = Date.now();
-    while (Date.now() - start < 5500) {
+    while (Date.now() - start < 6000) {
       if (scanSendControl === 'stop' || scanSendControl === 'pause') {
         return { outcome: 'skipped', reason: 'stopped', message: 'Stopped by user.' };
       }
-      await sleep(100);
+      // Fast 80ms polling during the first 1.5s so normal confirmations return immediately
+      const elapsed = Date.now() - start;
+      await sleep(elapsed < 1500 ? 80 : 150);
 
       // Immediately check for Facebook restrictions, blocks, warnings, or refusal toasts
       const restriction = checkRestrictionSignals(baselineSnapshots);
@@ -2267,8 +2270,8 @@
           continue;
         }
 
-        // Inspect action button right on this row (allowFading=true so freshly rendered buttons aren't missed!)
-        let action = findRowActionInfo(row, true, false);
+        // Fast visibility check avoids forced getComputedStyle reflows on every row!
+        let action = findRowActionInfo(row, true, true);
         if (action.state === 'unknown' && cleanName) {
           const byName = findActionButtonByNameInDialog(dialog, cleanName, null);
           if (byName) action = byName;
@@ -2296,7 +2299,21 @@
           continue;
         }
 
-        // Pre-click restriction check
+        const willAttempt = (action.state === 'add_friend' && action.button) ||
+          (checkHovercard && action.state === 'unknown' && (surface !== 'reaction' || inlineAddButtonsSeen < 2));
+
+        if (!willAttempt) {
+          // No "Add friend" option -> skip immediately in 0ms (no alert snapshot or reflow!)
+          stats.skipped++;
+          emitScanSendItem(scanId, jobId, Object.assign(baseItem, {
+            outcome: 'skipped',
+            reasonCode: 'no_add_button',
+            statusMessage: ''
+          }), counts, stats);
+          continue;
+        }
+
+        // Pre-click restriction check (runs ONLY right before clicking/hovering)
         const preRest = checkRestrictionSignals(null);
         if (preRest.restricted) {
           ctx.restriction = preRest;
@@ -2313,20 +2330,10 @@
           inlineAddButtonsSeen++;
           res = await clickAndVerifyAddFriend(action.button, row, baseline, cleanName, dialog);
           if (res.outcome === 'sent') res.method = `${surface}_inline`;
-        } else if (checkHovercard && action.state === 'unknown' && (surface !== 'reaction' || inlineAddButtonsSeen < 2)) {
-          // Only open hovercards when dialog doesn't already show inline "Add friend" buttons (huge speedup!)
-          try { a.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch (_) { /* ignore */ }
-          await sleep(40);
-          res = await tryHovercardAddFriend(a, canon.canonicalId, baseline, cleanName, dialog);
         } else {
-          // No "Add friend" option -> skip immediately in 0ms
-          stats.skipped++;
-          emitScanSendItem(scanId, jobId, Object.assign(baseItem, {
-            outcome: 'skipped',
-            reasonCode: 'no_add_button',
-            statusMessage: ''
-          }), counts, stats);
-          continue;
+          try { a.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' }); } catch (_) { /* ignore */ }
+          await sleep(35);
+          res = await tryHovercardAddFriend(a, canon.canonicalId, baseline, cleanName, dialog);
         }
 
         if (res.outcome === 'restriction') {
@@ -2432,15 +2439,24 @@
         spinnerStuck = 0;
         lastProgressTs = Date.now();
       } else if (Date.now() - lastProgressTs > 25000) {
-        // Hard anti-hang guard after 25s with zero new rows
+        if (!ctx.stopReason) ctx.stopReason = `${category.toUpperCase()} list stopped loading more rows after 25s (scanned ${stats.scanned}).`;
         break;
       } else if (hasLoadingIndicator(dialog)) {
         spinnerStuck++;
-        if (spinnerStuck >= 6) break;
+        if (spinnerStuck >= 6) {
+          if (!ctx.stopReason) ctx.stopReason = `${category.toUpperCase()} list spinner stalled (scanned ${stats.scanned}).`;
+          break;
+        }
         await sleep(900);
       } else {
         idleRounds++;
-        if (idleRounds >= 8) break;
+        if (idleRounds >= 8) {
+          if (!ctx.stopReason) ctx.stopReason = `Reached end of ${category.toUpperCase()} list (scanned ${stats.scanned}).`;
+          break;
+        }
+      }
+      if (round === maxRounds - 1 && !ctx.stopReason) {
+        ctx.stopReason = `Reached max scroll rounds (${maxRounds}) in ${category.toUpperCase()}.`;
       }
     }
   }

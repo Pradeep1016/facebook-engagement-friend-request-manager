@@ -264,7 +264,9 @@
     } else if (job.status === JOB_STATUS.COMPLETED) {
       el.jobStopBanner.hidden = false;
       el.jobStopBanner.className = 'stop-note ok';
-      el.jobStopBanner.textContent = `Done — ${job.sentCount} sent, ${job.failedCount} failed.`;
+      el.jobStopBanner.textContent = job.stopReason
+        ? `Done — ${job.sentCount} sent, ${job.failedCount} failed. (${job.stopReason})`
+        : `Done — ${job.sentCount} sent, ${job.failedCount} failed.`;
     } else {
       el.jobStopBanner.hidden = true;
     }
