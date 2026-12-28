@@ -10,9 +10,10 @@ A minimal Chrome extension that clicks visible **Add friend** buttons directly o
 2. Click the **FB Auto Add** toolbar icon (opens a compact popup — never a separate tab).
 3. Set the **Delay (sec)** (default `2`, minimum `1.5`) and click **Start**.
 4. It clicks visible **Add friend** buttons inside the viewport (watching for new ones as they appear or as you scroll).
-5. Click **Stop** anytime. It also stops automatically and displays a message if Facebook shows a block, `"Can't Send Request"` warning, rate limit, CAPTCHA, or login/checkpoint redirect.
+5. Click **Stop** anytime. 
 
 ## Installation
+
 
 1. Clone this repository:
    ```bash

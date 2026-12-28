@@ -3,19 +3,6 @@
 
   if (window.__FB_AUTO_ADD__) return;
 
-  const RESTRICTION_PATTERNS = [
-    /\b(action blocked|you(?:'|’)re temporarily blocked|you(?:'|’)ve been temporarily blocked|temporarily blocked)\b/i,
-    /\byou can(?:'|’)t use this feature right now\b/i,
-    /\bwe limit how often you can\b/i,
-    /\b(?:can(?:'|’)t send(?: this)?(?: friend)? request|couldn(?:'|’)t send friend request|can(?:'|’)t add friend right now|unable to send friend request|too many friend requests)\b/i,
-    /\b(?:may not know this person|only send friend requests to people you know|do you know this person personally|send requests to people you know)\b/i,
-    /\byour account (?:is|has been) restricted\b/i,
-    /\b(?:help us confirm (?:it(?:'|’)s|that it is) you|confirm you(?:'|’)re human|security check|verify your identity|suspicious activity)\b/i,
-    /\b(?:slow down|you(?:'|’)re going too fast|please wait before trying again|try again later)\b/i,
-    /\byou must log in to continue\b/i
-  ];
-
-  const RESTRICTED_URL_RE = /\/(?:checkpoint|login(?:\.php)?|recover|disabled|suspended)\b/i;
   const ADD_FRIEND_RE = /\b(?:add friend|add as friend|send friend request)\b/i;
   const NOT_ADD_RE = /\b(?:cancel|remove|confirm|delete|unfriend|follow|following|message)\b/i;
 
@@ -49,49 +36,6 @@
     const vh = window.innerHeight || document.documentElement.clientHeight;
     const vw = window.innerWidth || document.documentElement.clientWidth;
     return r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-  }
-
-  function detectRestriction(baselineAlerts) {
-    if (RESTRICTED_URL_RE.test(location.pathname)) {
-      return 'Stopped: redirected to login or checkpoint page.';
-    }
-
-    const captchas = document.querySelectorAll('iframe[src*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="arkose" i]');
-    for (const f of captchas) {
-      if (isVisible(f)) return 'Stopped: security verification / CAPTCHA detected.';
-    }
-
-    const nodes = document.querySelectorAll('[role="alertdialog"], [role="alert"], [aria-live="assertive"], [role="dialog"]');
-    for (const n of nodes) {
-      if (!isVisible(n)) continue;
-      // Skip post viewer modal with comment box so post text never causes false stops
-      if (n.querySelector('[contenteditable="true"][role="textbox"], [aria-label*="Write a comment" i]')) continue;
-      const txt = norm(n.textContent || '');
-      if (!txt || txt.length < 10) continue;
-      // Skip large list dialogs (reactions / shares)
-      if (n.getAttribute('role') === 'dialog' && txt.length > 450 && n.querySelectorAll('a[href*="/profile.php"], a[href*="/user/"]').length >= 2) {
-        continue;
-      }
-      const sig = txt.slice(0, 260);
-      if (baselineAlerts && baselineAlerts.has(sig)) continue;
-      for (const rx of RESTRICTION_PATTERNS) {
-        if (rx.test(txt)) {
-          return 'Stopped: Facebook restriction or refusal detected.';
-        }
-      }
-    }
-    return null;
-  }
-
-  function snapshotAlerts() {
-    const set = new Set();
-    const nodes = document.querySelectorAll('[role="alertdialog"], [role="alert"], [aria-live="assertive"], [role="dialog"]');
-    for (const n of nodes) {
-      if (!isVisible(n)) continue;
-      const t = norm(n.textContent || '');
-      if (t) set.add(t.slice(0, 260));
-    }
-    return set;
   }
 
   function getSearchRoot() {
@@ -185,12 +129,6 @@
   function tick() {
     if (!state.running) return;
 
-    const preRest = detectRestriction(null);
-    if (preRest) {
-      stopWithReason(preRest, true);
-      return;
-    }
-
     const now = Date.now();
     const waitLeft = state.delayMs - (now - lastClickAt);
     if (waitLeft > 0) {
@@ -205,21 +143,11 @@
       return;
     }
 
-    const baseline = snapshotAlerts();
     clickedSet.add(btn);
     lastClickAt = Date.now();
     clickButton(btn);
     state.clicked++;
     state.status = `Clicked ${state.clicked} button${state.clicked === 1 ? '' : 's'}`;
-
-    // Check shortly after click for any Facebook restriction/refusal dialog
-    setTimeout(() => {
-      if (!state.running) return;
-      const postRest = detectRestriction(baseline);
-      if (postRest) {
-        stopWithReason(postRest, true);
-      }
-    }, 500);
 
     scheduleNext(state.delayMs);
   }
@@ -234,11 +162,6 @@
     if (!observer) {
       observer = new MutationObserver(() => {
         if (!state.running) return;
-        const rest = detectRestriction(null);
-        if (rest) {
-          stopWithReason(rest, true);
-          return;
-        }
         if (Date.now() - lastClickAt >= state.delayMs) {
           scheduleNext(80);
         }
